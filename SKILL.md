@@ -35,6 +35,7 @@ In phased mode, finish each phase before moving to the next. Surface decisions f
 - **Fresh-context subtask execution for long jobs.** Past ~8 planned steps, don't run one rolling context. An orchestrator holds the plan; each step executes in a fresh context carrying only the goal, its subtask, and needed state from external storage. Drift can't compound across subtasks because context doesn't carry over.
 - **Discipline subagents.** Each subagent carries its own context window — costs multiply fast. Orchestrate sequential steps inside one agent. Spawn subagents only when work is genuinely parallel and isolated (e.g., enriching 50 leads, fanning out research queries).
 - **Cap autonomous steps — as a circuit breaker, not a review cadence.** Errors compound geometrically (95% per-step reliability ≈ 60% success at 10 steps). Derive the cap from the plan (planned steps × 1.5, floor ~10); exceeding it means something is wrong — halt and surface the trace. Put humans at *irreversible actions* (staging gates on sends, deletes, charges), not at step counts: same safety, without killing async value. Client-facing outbound stays human-gated regardless.
+- **Autonomous and unsupervised are different settings — never ship them welded together.** *Autonomous* means the agent takes steps without per-step approval. *Unsupervised* means nobody reads the output afterward. The first is a design decision; the second is a staffing decision, and it is almost never the right one. Autopilots have flown transatlantic routes for decades with two humans awake in the cockpit, and nobody calls that a failed autopilot. Decide the two independently and write both down: what the agent may do alone, and who reads what, how often.
 - **Guardrails live in code, not prompts.** Building more than one agent? Codify tool validation, caps, staging gates, and verifiers as a shared library/chassis. Prompts drift with edits; code doesn't.
 - **Multi-tenancy from day one for client-serving agents.** Key every state row, memory fact, and trace by `client_id`, and test cross-tenant isolation explicitly. Retrofitting tenancy is the expensive path.
 
@@ -126,6 +127,8 @@ Be explicit about which memory each piece of information lives in. Conflating th
 - **Auto-extract winning patterns.** Mine successful sessions for reusable skills, instincts, or templates. Promote them into the agent's standard toolkit.
 - **Regression evals on every prompt change.** A small set of golden trajectories that must pass before deploy. Cheap insurance against silent drift.
 - **Separate task success from process quality.** An agent that succeeds via 40 tool calls when 4 would do is failing — just slowly. Track both.
+- **Read raw output on a schedule — the control that finds what you didn't predict.** Every technique above checks the agent against cases you already thought of. None of them find the failure class you never imagined. Pull 15–20 random production trajectories a week and read input and output *together*, end to end. Never the agent's own label, status, or summary — those are the thing under test. Budget under an hour. Do it even when the dashboard is green, especially when the dashboard is green: an agent that confidently does the wrong thing reports success, so a 100% pass rate is exactly the condition under which sampling has the most to tell you.
+- **"Handled" is not "handled correctly."** Containment, deflection, and completion rates all measure whether the agent *acted*, not whether it acted rightly. A deterministic post-check confirms the email sent; it cannot confirm the email should have been sent. Any metric that a wrong-but-executed action still increments is a metric that will stay green through an incident.
 
 ## 10. Decision Logs (the anti-black-box layer)
 
@@ -146,6 +149,8 @@ Reference spec, JSON Schema, adapters, and a retrofit guide for existing agents 
 **Keep tenancy outside the envelope.** The record describes one decision; the host system owns `client_id`, auth, and row-level security. That split is what makes the same log format portable across projects and safe to publish.
 
 **Minimize at write time, don't rely on deletion.** Argument payloads are the highest-PII surface in the whole system. Redact known-sensitive keys on the way in and store a hash if you need matching. A retention job is a backstop, not a strategy — backups and point-in-time-recovery windows outlive your stated deletion policy, so the honest claim is "operational retention," and the strong control is never having written the value.
+
+**Know what the log does not do.** It makes behavior *legible*, not self-policing. `outcome.verified` confirms the action executed and the state changed as claimed — it says nothing about whether the action was the right one. An agent that misreads intent and confidently sends the wrong template produces a record that verifies clean, with no failed gate and an empty `not_done`. The log is what lets a human spot that in seconds instead of hours; catching it *automatically* is a §1 gate, a §5 verifier, or a §9 golden task. Don't let a well-instrumented log substitute for any of the three.
 
 **Surface it, or it doesn't count.** An unread log is a cost center. Give it a read-only stakeholder-facing view filtered to three things — escalated, declined, human-approved — plus a periodic digest of five numbers. The digest is what gets read; the view is proof it exists.
 
@@ -183,6 +188,8 @@ Run this before any production deploy. If any answer is "no" or "I'll get to it 
 - [ ] Decision log emitting at every tool boundary, append-only enforced at the DB grant level
 - [ ] Agents populate `not_done` when a gate blocks them — verified in the golden tasks
 - [ ] PII redaction on argument payloads happens at write time, retention job is a backstop only
+- [ ] Autonomy boundary and review cadence written down separately — what runs alone, and who reads what, how often
+- [ ] Weekly raw-output sampling scheduled with a named owner, not just dashboards
 - [ ] Cross-tenant isolation tested (client A cannot read client B), if multi-client
 - [ ] Cap breach forced in staging and observed to halt loudly
 

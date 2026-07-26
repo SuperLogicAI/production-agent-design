@@ -50,7 +50,7 @@ Not using Claude Code? `SKILL.md` is plain Markdown with YAML frontmatter — dr
 
 | # | Section | What it covers |
 |---|---|---|
-| 1 | **System Design & Orchestration** | Neurosymbolic design, explicit planning phases, logged plan revision, fresh-context subtasks, subagent discipline, autonomous-step circuit breakers, guardrails-in-code, multi-tenancy |
+| 1 | **System Design & Orchestration** | Neurosymbolic design, explicit planning phases, logged plan revision, fresh-context subtasks, subagent discipline, autonomous-step circuit breakers, autonomy vs. supervision as separate decisions, guardrails-in-code, multi-tenancy |
 | 2 | **Tool Design** | One job per tool, descriptions as prompts, input/output schema validation, idempotency, recovery-teaching error messages, response-size caps |
 | 3 | **Context & Token Management** | Tool budgets, compaction at logical breakpoints, externalized state, complexity-based model routing, thinking-token ceilings, prompt-caching layout |
 | 4 | **Memory Architecture** | Short-term, working, long-term, and episodic memory — and which information belongs in each |
@@ -58,10 +58,10 @@ Not using Claude Code? `SKILL.md` is plain Markdown with YAML frontmatter — dr
 | 6 | **Security & Defense** | Supply-chain defenses, runtime filters, lifecycle guardrail hooks, constitutional hardening, trust boundaries on retrieved content, model-router risk, guardrail parity across a model pool |
 | 7 | **Observability & Failure-Mode Budgets** | Full tracing, fail-loud budgets, loop detection, prompt versioning, trajectory anomaly detection |
 | 8 | **Human-in-the-Loop Design** | Escalation triggers, surfacing decisions over reasoning, cheap course-correction, reversible-by-default actions |
-| 9 | **Evaluation & Continuous Improvement** | Eval-first golden tasks, trajectory-grounded LLM-as-Judge, safe live testing, pattern extraction, regression evals |
+| 9 | **Evaluation & Continuous Improvement** | Eval-first golden tasks, trajectory-grounded LLM-as-Judge, safe live testing, pattern extraction, regression evals, scheduled raw-output sampling |
 | 10 | **Decision Logs** | Stakeholder-readable audit layer — tool-boundary records, deterministic outcomes, append-only enforcement, recording declined actions, write-time PII minimization |
 | — | **Field Notes** | Agentic RAG as a tool router, six-stage agent lifecycle, knowledge-graph gate, cost-as-trap-metric |
-| — | **Pre-Ship Sanity Checklist** | 19-point go/no-go gate to run before any production deploy |
+| — | **Pre-Ship Sanity Checklist** | 21-point go/no-go gate to run before any production deploy |
 
 ### `reference/` — implementation material for Section 10
 

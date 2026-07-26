@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://superlogicai.com/spec/decision-log.v1.schema.json",
+  "$id": "urn:decision-log:v1",
   "title": "decision_log.v1",
   "description": "One record per agent decision, captured at a tool boundary. Host system owns tenancy (client_id, org_id) and auth; this envelope describes only the decision.",
   "type": "object",
