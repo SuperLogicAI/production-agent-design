@@ -81,7 +81,7 @@ revoke update, delete, truncate, trigger, references on agent_decisions from pub
 -- drops the high-PII payloads on a schedule.
 -- ---------------------------------------------------------------
 -- SECURITY INVOKER (the default) plus a pinned search_path: a mutable
--- search_path on a function let a caller shadow `agent_decisions` with their
+-- search_path on a function lets a caller shadow `agent_decisions` with their
 -- own table and redirect the write.
 create or replace function redact_old_decisions(retain_days int default 90)
 returns int
