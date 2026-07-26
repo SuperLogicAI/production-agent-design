@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://superlogicai.com/spec/decision-log.v1.schema.json",
+  "title": "decision_log.v1",
+  "description": "One record per agent decision, captured at a tool boundary. Host system owns tenancy (client_id, org_id) and auth; this envelope describes only the decision.",
+  "type": "object",
+  "required": ["spec", "run_id", "step", "ts", "agent", "decision"],
+  "additionalProperties": true,
+  "properties": {
+    "spec": { "const": "decision_log.v1" },
+
+    "run_id": {
+      "type": "string",
+      "description": "Groups all steps of a single agent run. Any stable string; UUID recommended."
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonic step index within the run. Gaps are allowed; reordering is not."
+    },
+    "ts": { "type": "string", "format": "date-time" },
+
+    "agent": { "type": "string", "description": "Stable agent identifier, e.g. 'booking-agent'." },
+    "prompt_version": {
+      "type": "string",
+      "description": "Version tag of the prompt that produced this decision. Required to attribute regressions."
+    },
+    "model": { "type": "string" },
+    "trigger": {
+      "type": "string",
+      "description": "What initiated the run: inbound_call, form_submit, cron, human, upstream_agent."
+    },
+
+    "inputs_cited": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Source identifiers the step actually read, NOT prose. Prefer resolvable IDs: 'crm:person/123', 'kb:hours.md#L4', 'transcript:call_988@04:12'. Clickable citations are what make the log credible."
+    },
+
+    "decision": {
+      "type": "string",
+      "description": "One human-readable sentence stating what was chosen. Written for a non-technical reader. MUST NOT contain chain-of-thought."
+    },
+
+    "action": {
+      "type": "object",
+      "description": "The proposed action, captured BEFORE execution. Redact sensitive argument values at write time.",
+      "required": ["tool"],
+      "properties": {
+        "tool": { "type": "string" },
+        "args": { "type": "object" }
+      }
+    },
+
+    "reversible": {
+      "type": "boolean",
+      "default": true,
+      "description": "False for sends, deletes, charges, public posts, account changes. Drives review UI and verifier gating."
+    },
+
+    "gates": {
+      "type": "array",
+      "description": "Every policy check evaluated for this step, passing or failing. Recording the passes is what makes the failures believable.",
+      "items": {
+        "type": "object",
+        "required": ["rule", "pass"],
+        "properties": {
+          "rule": { "type": "string", "description": "Stable rule name, e.g. 'sms_consent', 'business_hours', 'budget_cap'." },
+          "pass": { "type": "boolean" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+
+    "not_done": {
+      "type": "string",
+      "description": "What the agent declined to do and which rule stopped it. The most persuasive field in the record. Populate whenever a gate fails or the agent chooses restraint."
+    },
+
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+
+    "outcome": {
+      "type": "object",
+      "description": "Result of a DETERMINISTIC post-check, never a model self-report.",
+      "properties": {
+        "verified": { "type": "boolean" },
+        "state": { "type": "object", "description": "Observed facts: row ids, status values, counts." },
+        "error": { "type": "string" }
+      }
+    },
+
+    "human": {
+      "type": "string",
+      "default": "auto",
+      "description": "'auto' | 'approved:<identifier>' | 'rejected:<identifier>' | 'escalated:<reason>'"
+    },
+
+    "cost_usd": { "type": "number", "minimum": 0 },
+    "latency_ms": { "type": "integer", "minimum": 0 },
+
+    "supersedes": {
+      "type": "string",
+      "description": "ID of a prior record this one corrects. Records are append-only; corrections are new rows."
+    }
+  }
+}

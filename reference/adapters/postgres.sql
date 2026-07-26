@@ -1,0 +1,77 @@
+-- decision_log.v1 — reference Postgres schema.
+-- Tenancy columns (client_id / org_id) are host-system concerns; add your own.
+-- The append-only guarantee is enforced by GRANT, not by convention.
+
+create table if not exists agent_decisions (
+  id             uuid primary key default gen_random_uuid(),
+
+  -- host tenancy — replace with your own foreign key
+  -- client_id   uuid not null references clients(id) on delete cascade,
+
+  run_id         text not null,
+  step           int  not null,
+  ts             timestamptz not null default now(),
+
+  agent          text not null,
+  prompt_version text,
+  model          text,
+  trigger        text,
+
+  inputs_cited   text[],
+  decision       text not null,
+  action         jsonb,
+  reversible     boolean not null default true,
+  gates          jsonb,
+  not_done       text,
+  confidence     numeric(4,3),
+  outcome        jsonb,
+  human          text not null default 'auto',
+
+  cost_usd       numeric(10,4),
+  latency_ms     int,
+
+  supersedes     uuid references agent_decisions(id),
+  created_at     timestamptz not null default now()
+);
+
+create index if not exists agent_decisions_run_idx      on agent_decisions (run_id, step);
+create index if not exists agent_decisions_ts_idx       on agent_decisions (ts desc);
+create index if not exists agent_decisions_escalated_ix on agent_decisions (ts desc) where human <> 'auto';
+create index if not exists agent_decisions_declined_ix  on agent_decisions (ts desc) where not_done is not null;
+
+-- ---------------------------------------------------------------
+-- Append-only. Row-level security alone is not enough: privileged
+-- roles bypass RLS but are still bound by table grants.
+-- ---------------------------------------------------------------
+revoke update, delete on agent_decisions from public;
+-- Repeat explicitly for every role your app connects as, e.g.:
+-- revoke update, delete on agent_decisions from anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------
+-- Retention: minimize at write time; this is only a backstop.
+-- Keeps the audit value (decision, gates, not_done, cost) forever,
+-- drops the high-PII payloads on a schedule.
+-- ---------------------------------------------------------------
+-- SECURITY INVOKER (the default) plus a pinned search_path: a mutable
+-- search_path on a function let a caller shadow `agent_decisions` with their
+-- own table and redirect the write.
+create or replace function redact_old_decisions(retain_days int default 90)
+returns int
+language sql
+security invoker
+set search_path = pg_catalog, public
+as $$
+  with victims as (
+    select id from agent_decisions
+    where ts < now() - make_interval(days => retain_days)
+      and (action is not null or outcome is not null or inputs_cited is not null)
+  )
+  -- UPDATE is revoked above for app roles; run this as the table owner.
+  update agent_decisions d
+     set action = null, outcome = null, inputs_cited = null
+    from victims v where d.id = v.id
+  returning 1;
+$$;
+
+-- Schedule nightly (pg_cron):
+-- select cron.schedule('redact-decisions','0 3 * * *', $$select redact_old_decisions(90)$$);

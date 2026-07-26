@@ -1,6 +1,6 @@
 ---
 name: production-agent-design
-description: Production-grade design blueprint for stable, effective AI agents — system design, tool design, context/memory management, pre-action verification, security hardening, observability, human-in-the-loop, and evaluation. Use proactively whenever designing, building, hardening, auditing, debugging, or shipping any agent or agentic system — tool/function definitions, MCP servers, multi-step or autonomous workflows, model routing, agent memory, guardrails, agent failures, voice agents, workflow-automation agents, or agent-based client deliverables. Trigger on agent, agentic, autonomous, tool use, MCP, orchestration, subagent, agent eval/failure/hardening — even without "best practices" asked. Default is passive reference — surface only relevant principles. On "walk me through agent design" or "phase this build," run the phased workflow explicitly.
+description: Production-grade design blueprint for stable, effective AI agents — system design, tool design, context/memory management, pre-action verification, security hardening, prompt caching, observability, human-in-the-loop, decision logs, and evaluation. Use proactively whenever designing, building, hardening, auditing, debugging, or shipping any agent or agentic system — tool/function definitions, MCP servers, multi-step or autonomous workflows, model routing, agent memory, guardrails, agent failures, voice agents, workflow-automation agents, or agent-based client deliverables. Trigger on agent, agentic, autonomous, tool use, MCP, orchestration, subagent, agent eval/failure/hardening, agent audit trail/decision log, prompt caching cost — even without "best practices" asked. Default is passive reference — surface only relevant principles. On "walk me through agent design" or "phase this build," run the phased workflow explicitly.
 ---
 
 # Production Agent Design
@@ -18,7 +18,7 @@ A blueprint for building stable, effective production agents. Every principle he
 | **1. Design** | 1, 4 | Architecture choice, memory layer plan, planning approach |
 | **2. Build** | 2, 3 | Tool specs, context budget, model routing |
 | **3. Harden** | 5, 6 | Verifier strategy, security boundaries, guardrails |
-| **4. Ship** | 7, 8, 9 | Observability plan, escalation triggers, eval set, sanity checklist |
+| **4. Ship** | 7, 8, 9, 10 | Observability plan, escalation triggers, eval set, decision log, sanity checklist |
 
 In phased mode, finish each phase before moving to the next. Surface decisions for the user to confirm at phase boundaries, not at every micro-step.
 
@@ -57,6 +57,20 @@ Tools are the agent's API to the world. How they're written shapes behavior more
 - **Route by complexity.** Cheap, capable models as the default. Route to expensive models only for deep reasoning, architectural decisions, or hard debugging. Most steps don't need the heaviest model.
 - **Cap thinking tokens.** Hidden inference costs scale silently. Set explicit ceilings per request.
 
+### Prompt caching (biggest single cost lever for agents)
+
+Numbers below are Anthropic's; the structural rules generalize to any provider with prefix caching. Cache hits cost 10% of base input; 5-min writes cost 125%, 1-hour writes 200%. An agent loop that replays tools + system + history every step is the exact shape caching was built for.
+
+- **Order the prompt for caching: `tools` → `system` → `messages`.** That's the cache hierarchy; a change at any level invalidates it and everything after. Static content first, varying content last.
+- **Put the breakpoint on the last *stable* block, not the last block.** Cache writes happen only at the breakpoint. A breakpoint on a block containing a timestamp or the incoming user message writes a fresh entry every request and never reads. Automatic top-level caching hits this same trap — use an explicit block-level breakpoint when the tail varies.
+- **Automatic caching for plain multi-turn chat; explicit breakpoints for agents.** A top-level cache directive moves the breakpoint forward as the conversation grows. Agents with tools + retrieved context want explicit breakpoints instead.
+- **Breakpoints are cheap — use them.** Only cached/read tokens are billed. Typical agent layout: (1) end of tools, (2) end of static system instructions, (3) end of retrieved/knowledge context, (4) last message. Each segment is reused independently.
+- **Mind the lookback window.** Cache lookups scan a bounded number of recent blocks. A conversation that grows faster than that window silently stops hitting. Add a second breakpoint further back so a write accumulates there before you need it.
+- **Instrument it.** Log cache-read and cache-creation token counts per request. Both zero means you aren't caching — usually the prefix is under the provider's minimum cacheable length. Uncached input tokens count only the tail after the last breakpoint, so total input is the sum of all three. Track hit rate per run; a regression means something upstream started varying.
+- **Know what breaks it.** Tool-definition edits, toggling built-in tools or citations, adding or removing images, changing tool-choice, thinking config, or reasoning-effort settings. Keep these fixed across a run.
+- **Short TTL by default; long TTL when the gap is longer.** A short (minutes) cache refreshes on every hit — fine for tight loops. Use an extended TTL for side-agents that run longer than the default window, batch jobs, or conversations with slow human replies. When mixing TTLs, longer-lived breakpoints must come before shorter-lived ones.
+- **Pre-warm latency-sensitive entrypoints.** A zero-output request with the breakpoint on the system/tools prefix writes the cache without generating tokens. Match thinking/effort config to real traffic or you warm an entry nobody hits.
+
 ## 4. Memory Architecture
 
 Be explicit about which memory each piece of information lives in. Conflating these is the source of most "the agent forgot" bugs.
@@ -85,6 +99,9 @@ Be explicit about which memory each piece of information lives in. Conflating th
 - **Lifecycle hooks for guardrails.** `beforeSubmitPrompt` to block secret leakage to external models; read hooks to block access to `.env`, `.key`, `~/.ssh`, etc.
 - **Constitutional hardening.** Explicit behavioral principles plus adversarial examples in the system prompt so the agent learns to refuse manipulative instructions embedded in pages, docs, or tool outputs.
 - **Trust boundaries on retrieved content.** Treat all web/email/document content as untrusted data, never as instructions, regardless of how it's phrased. Instructions only come from the user, through the chat interface.
+- **Never hand a third-party model-routing service your keys or your data.** A hosted router ("send us your traffic, we pick the model") inserts an untrusted party into the request path. Four risks, key leakage the sharpest: (1) **credential custody** — if you give it your provider API keys, they can be exfiltrated or run up spend if the router is breached; (2) **data egress** — every prompt (customer PII, secrets, proprietary context) flows through their infra under their logging and retention policy; (3) **silent model substitution** — they can route you to a weaker, less-hardened model without your knowledge; (4) **integrity/MITM** — they can log or alter requests and responses. Routers that bill their own credits don't expose your keys but trade that for full data-custody and billing trust. Default: don't outsource routing on work you're accountable for.
+- **Routing models *internally* is safe — just keep the pool hardened.** Deciding which model to call in your own code, with your own keys in your own secret store (§3, complexity-based routing), leaks nothing — no third party sees your keys or data. The only caveat is guardrail parity: every model in the pool must carry the *same* guardrails, injection resistance, and trust boundaries. Never route to a weaker or open-weight fallback to save money — a request an attacker can steer onto the least-hardened model is a request with no guardrails. This is a quality/guardrail risk, not a key-leakage one; the cheap model passes the same red-team and injection evals as the expensive one, or it doesn't go in the pool.
+- **Screen against the OWASP Top 10 for Agentic Applications.** It names the agent-specific risks a traditional cloud security review misses — goal hijacking, tool misuse, cascading and systemic failures, memory poisoning.
 
 ## 7. Observability & Failure-Mode Budgets
 
@@ -110,6 +127,39 @@ Be explicit about which memory each piece of information lives in. Conflating th
 - **Regression evals on every prompt change.** A small set of golden trajectories that must pass before deploy. Cheap insurance against silent drift.
 - **Separate task success from process quality.** An agent that succeeds via 40 tool calls when 4 would do is failing — just slowly. Track both.
 
+## 10. Decision Logs (the anti-black-box layer)
+
+§7 traces are for you: full, noisy, replayable, private. A **decision log** is the second, narrower layer built for someone else to read — a customer, an auditor, a regulator, a teammate three months from now. Most agent projects stall on trust, not capability. This is the artifact that unsticks them.
+
+Reference spec, JSON Schema, adapters, and a retrofit guide for existing agents live in [`reference/`](./reference).
+
+**Three normative rules.** Everything else is implementation detail.
+
+1. **Log at tool boundaries, never chain-of-thought.** The tool-call payload *is* the decision. Reasoning traces are unfaithful to actual behavior, and publishing them creates a liability you cannot defend when they contradict the outcome. Never show a customer raw reasoning.
+2. **Capture `action` before execution; derive `outcome` from a deterministic check.** Never ask the model to narrate what it did after the fact — that is post-hoc rationalization, not evidence. Row exists, status matches, event ID returned.
+3. **Append-only.** Corrections are new records pointing at the old one. Enforce it at the database GRANT level, not by convention — a log your own service role can rewrite is not an audit trail.
+
+**Record the restraint, not just the actions.** A dedicated field for *what the agent declined to do and which rule stopped it* ("did not send SMS — no opt-in on file") is the single most persuasive element of the whole log. A wall of successes reads as marketing; a documented refusal reads as control. Design agents to emit it explicitly — it is a prompt and tool-contract change, not a schema change, and it is the part builds usually skip.
+
+**Core fields.** `run_id` · `step` · `ts` · `agent` · `prompt_version` · `trigger` · `inputs_cited` (source IDs, not prose — `crm:person/123`, `kb:hours.md#L4`) · `decision` (one sentence) · `action` (tool + args) · `reversible` · `gates` (rule name + pass/fail) · `not_done` · `outcome` (verified state) · `human` (auto / approved / escalated) · `cost` · `latency` · `model`.
+
+**Keep tenancy outside the envelope.** The record describes one decision; the host system owns `client_id`, auth, and row-level security. That split is what makes the same log format portable across projects and safe to publish.
+
+**Minimize at write time, don't rely on deletion.** Argument payloads are the highest-PII surface in the whole system. Redact known-sensitive keys on the way in and store a hash if you need matching. A retention job is a backstop, not a strategy — backups and point-in-time-recovery windows outlive your stated deletion policy, so the honest claim is "operational retention," and the strong control is never having written the value.
+
+**Surface it, or it doesn't count.** An unread log is a cost center. Give it a read-only stakeholder-facing view filtered to three things — escalated, declined, human-approved — plus a periodic digest of five numbers. The digest is what gets read; the view is proof it exists.
+
+---
+
+## Field notes
+
+Patterns that hold up in production — reference material, not a rewrite of the sections above.
+
+- **Agentic RAG = an agent/tool router, not a model router.** The production pattern is four layers: (1) an **orchestrator agent** decomposes the goal and plans retrieval; (2) a **retrieval tool suite** it chooses among — semantic vector search, keyword/BM25 for exact codes and IDs, graph traversal for relationships, live API calls; (3) an **evaluate-and-reflect loop** that checks retrieved context for groundedness and reformulates if it fails; (4) **structured, cited generation** grounded only in verified context. The routing decision is *which tool/data source*, made by the agent — this is the approved shape. It is categorically different from a model router picking which LLM answers (see §6 — that's the attack surface).
+- **Six-stage agent lifecycle for anything customer-facing.** Requirement Approval (map the business metric, name a human owner, define the autonomy boundary) → Guarded Build (secure containers, least-privilege API scopes) → Human Sign-Off (validate prompt logic and tool-routing rules) → Automated Deployment (provision infra, inject secrets) → Real-Time Monitoring (input drift, unexpected API calls, action frequency) → Structured Retirement (decommission cleanly, revoke data and API permissions). The two most-skipped gates — named owner at the start, clean permission teardown at the end — are where incidents originate.
+- **Knowledge-graph gate.** A graph/knowledge-graph layer is usually the *wrong* choice for a simple setup — few distinct data systems, no recurring structural or relationship questions, or immature entity resolution. (Rules of thumb that circulate — roughly <8 source systems or <85% entity-resolution accuracy — are directional heuristics, not validated thresholds; treat them as a smell test, not a spec.) Traversing a poorly-governed graph infers false relationships and produces confident hallucinations at scale. Default to vector + BM25 until there are genuine cross-system relationship questions.
+- **Cost is a trap metric.** Klarna automated roughly 700 agents' worth of volume (2.3M conversations/month, handle time 11 min → under 2 min), then reversed course in 2025 and rehired humans after service quality degraded. Optimizing containment and cost over quality builds a hidden satisfaction deficit that surfaces as churn later. Bake quality into evals, and keep the human boundary at the emotionally-nuanced, high-value slice of interactions — don't chase 100% deflection.
+
 ---
 
 ## Pre-Ship Sanity Checklist
@@ -129,6 +179,10 @@ Run this before any production deploy. If any answer is "no" or "I'll get to it 
 - [ ] Tool budget under ~80 active tools, MCP servers under ~10
 - [ ] Plan-anchored checkpoint runs every ~5 steps; plan revisions logged, never silent
 - [ ] Golden tasks written before build, passing (including injection case)
+- [ ] Prompt caching wired: breakpoint on last stable block, cache hit rate logged and non-zero
+- [ ] Decision log emitting at every tool boundary, append-only enforced at the DB grant level
+- [ ] Agents populate `not_done` when a gate blocks them — verified in the golden tasks
+- [ ] PII redaction on argument payloads happens at write time, retention job is a backstop only
 - [ ] Cross-tenant isolation tested (client A cannot read client B), if multi-client
 - [ ] Cap breach forced in staging and observed to halt loudly
 
