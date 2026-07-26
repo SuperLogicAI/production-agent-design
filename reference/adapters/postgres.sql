@@ -43,9 +43,37 @@ create index if not exists agent_decisions_declined_ix  on agent_decisions (ts d
 -- Append-only. Row-level security alone is not enough: privileged
 -- roles bypass RLS but are still bound by table grants.
 -- ---------------------------------------------------------------
-revoke update, delete on agent_decisions from public;
--- Repeat explicitly for every role your app connects as, e.g.:
--- revoke update, delete on agent_decisions from anon, authenticated, service_role;
+--
+-- Revoke TRUNCATE explicitly. It is not covered by DELETE, it is not
+-- gated by RLS, and it empties the entire audit log in one statement.
+-- Revoking UPDATE and DELETE while leaving TRUNCATE granted is the
+-- most common way this control is silently defeated.
+--
+-- Revoke TRIGGER too: a trigger on the table can mutate rows on write.
+--
+revoke update, delete, truncate, trigger, references on agent_decisions from public;
+-- Repeat explicitly for every role your app connects as. Platform roles
+-- (Supabase anon/authenticated/service_role, Hasura, PostgREST) are often
+-- granted ALL by default privileges and are NOT covered by `from public`:
+-- revoke update, delete, truncate, trigger, references on agent_decisions
+--   from anon, authenticated, service_role;
+
+-- Then grant back only what the app needs. Readers get SELECT (RLS narrows
+-- it further); exactly one writer role gets INSERT. Nothing gets UPDATE.
+-- grant select on agent_decisions to authenticated;
+-- grant select, insert on agent_decisions to service_role;
+
+-- Verify — this must return zero rows for every non-owner role:
+--   select grantee, privilege_type from information_schema.role_table_grants
+--   where table_name = 'agent_decisions'
+--     and privilege_type in ('UPDATE','DELETE','TRUNCATE');
+--
+-- Then prove it, as the app's role rather than the table owner (owners are
+-- never bound by grants, so testing as owner always falsely succeeds):
+--   set role service_role;
+--   update agent_decisions set decision = 'tampered' where id = '<canary>';
+--   -- must raise: permission denied for table agent_decisions
+--   reset role;
 
 -- ---------------------------------------------------------------
 -- Retention: minimize at write time; this is only a backstop.
