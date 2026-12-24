@@ -63,12 +63,13 @@ Not using Claude Code? `SKILL.md` is plain Markdown with YAML frontmatter — dr
 | — | **Field Notes** | Agentic RAG as a tool router, six-stage agent lifecycle, knowledge-graph gate, cost-as-trap-metric |
 | — | **Pre-Ship Sanity Checklist** | 21-point go/no-go gate to run before any production deploy |
 
-### `reference/` — implementation material for Section 10
+### `reference/` — implementation material for Sections 3 and 10
 
 | File | What it is |
 |---|---|
+| [`prompt-caching.md`](./reference/prompt-caching.md) | Claude API caching prices, minimums, breakpoint placement, and what breaks a cache |
 | [`decision-log.v1.schema.json`](./reference/decision-log.v1.schema.json) | JSON Schema for the decision-record envelope |
-| [`adapters/log.js`](./reference/adapters/log.js) | Zero-dependency JS logger — fire-and-forget, write-time redaction |
+| [`adapters/log.js`](./reference/adapters/log.js) | Zero-dependency JS logger — before/after records, write-time redaction, 2-second timeout so it can't stall the agent |
 | [`adapters/postgres.sql`](./reference/adapters/postgres.sql) | Reference Postgres schema, append-only enforced by `GRANT` |
 | [`MIGRATING-EXISTING-AGENTS.md`](./reference/MIGRATING-EXISTING-AGENTS.md) | Retrofit guide for agents already running in production |
 
@@ -127,7 +128,7 @@ Run the **Pre-Ship Sanity Checklist** before any production deploy.
 
 ## A note on the numbers
 
-Prompt-caching prices and token minimums in Section 3 are Anthropic's, and the Klarna figures in Field Notes are as reported in 2025. Providers change pricing; verify current numbers against your provider's docs before budgeting against them. The structural rules — cache hierarchy order, breakpoint placement, what invalidates a cache — hold regardless of provider.
+Prompt-caching prices and token minimums in Section 3 and `reference/prompt-caching.md` are Anthropic's, checked 2026-12-23, and the Klarna figures in Field Notes are as reported in 2025. Providers change pricing; verify current numbers against your provider's docs before budgeting against them. The structural rules — cache hierarchy order, breakpoint placement, what invalidates a cache — hold regardless of provider.
 
 ## Contributing
 

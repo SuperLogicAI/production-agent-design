@@ -6,7 +6,9 @@ create table if not exists agent_decisions (
   id             uuid primary key default gen_random_uuid(),
 
   -- host tenancy — replace with your own foreign key
-  -- client_id   uuid not null references clients(id) on delete cascade,
+  -- Use RESTRICT, never CASCADE: a cascading delete runs with the table owner's
+  -- rights, so deleting one client would erase their audit log despite the grants.
+  -- client_id   uuid not null references clients(id) on delete restrict,
 
   run_id         text not null,
   step           int  not null,
@@ -42,7 +44,6 @@ create index if not exists agent_decisions_declined_ix  on agent_decisions (ts d
 -- ---------------------------------------------------------------
 -- Append-only. Row-level security alone is not enough: privileged
 -- roles bypass RLS but are still bound by table grants.
--- ---------------------------------------------------------------
 --
 -- Revoke TRUNCATE explicitly. It is not covered by DELETE, it is not
 -- gated by RLS, and it empties the entire audit log in one statement.
@@ -50,7 +51,7 @@ create index if not exists agent_decisions_declined_ix  on agent_decisions (ts d
 -- most common way this control is silently defeated.
 --
 -- Revoke TRIGGER too: a trigger on the table can mutate rows on write.
---
+-- ---------------------------------------------------------------
 revoke update, delete, truncate, trigger, references on agent_decisions from public;
 -- Repeat explicitly for every role your app connects as. Platform roles
 -- (Supabase anon/authenticated/service_role, Hasura, PostgREST) are often
@@ -93,12 +94,15 @@ as $$
     select id from agent_decisions
     where ts < now() - make_interval(days => retain_days)
       and (action is not null or outcome is not null or inputs_cited is not null)
-  )
+  ),
   -- UPDATE is revoked above for app roles; run this as the table owner.
-  update agent_decisions d
-     set action = null, outcome = null, inputs_cited = null
-    from victims v where d.id = v.id
-  returning 1;
+  redacted as (
+    update agent_decisions d
+       set action = null, outcome = null, inputs_cited = null
+      from victims v where d.id = v.id
+    returning 1
+  )
+  select count(*)::int from redacted;
 $$;
 
 -- Schedule nightly (pg_cron):

@@ -60,14 +60,22 @@ Two writes per decision point, both emitting the `decision_log.v1` envelope.
 **After it** — one more write carrying `outcome` from a *deterministic* read, not from the model:
 
 ```json
-{ "spec": "decision_log.v1", "run_id": "...", "step": 2,
-  "supersedes": null,
-  "outcome": { "verified": true, "state": { "event_id": "<id returned by the API>" } } }
+{
+  "spec": "decision_log.v1",
+  "run_id": "<run_id>",
+  "step": 2,
+  "ts": "<iso8601>",
+  "agent": "<agent>",
+  "decision": "<same sentence as the record above>",
+  "outcome": { "verified": true, "state": { "event_id": "<id returned by the API>" } }
+}
 ```
+
+`ts`, `agent`, and `decision` are required on every record, outcome records included. `verified` must come from a check (an ID came back, a re-read shows the new status), never a hardcoded `true`.
 
 If your ingest endpoint upserts on `(run_id, step)` you can merge these; if it is strictly append-only, emit the outcome as its own record with the same `step`. Append-only is the safer default.
 
-**Make the log write non-blocking and failure-tolerant.** An audit-log outage must never break the agent. Fire-and-forget, continue on error.
+**Make the log write failure-tolerant, with a short timeout.** An audit-log outage must never break or stall the agent. Cap the write at about 2 seconds and continue on error. Still await it: serverless runtimes drop requests that nobody is waiting on.
 
 ## Step 4 — Make the gates explicit
 
@@ -111,12 +119,12 @@ Run one execution end to end. You should see, for a single run: an ordered set o
 ## Common failure modes
 
 - **Logging inside a loop** — produces hundreds of near-identical records. Log the loop's decision once, and the aggregate outcome once.
-- **`step` collisions across branches** — two parallel branches both writing step 3. Namespace by branch or use a shared counter.
-- **Blocking on the log** — a slow ingest endpoint adds its latency to every agent action. Fire-and-forget, continue on fail.
-- **Reusing `run_id` across retries** — most platforms reuse the execution id on retry, so retried steps append rather than replace. That is correct behavior for an append-only log; make sure your UI groups by `run_id` and shows the retry rather than assuming one step per index.
+- **`step` collisions across branches** — two parallel branches both writing step 3. Give each branch its own range (1xx, 2xx), or use a counter scoped to the run, never one shared across runs.
+- **Blocking on the log** — a slow ingest endpoint adds its latency to every agent action. Short timeout, continue on fail.
+- **Losing the thread across retries** — check how your platform numbers them. A step retried inside the same execution usually keeps its id, so records append under the same `run_id`. Retrying a whole failed execution can start a new one with a new id (n8n does this and links them with `retryOf`). Group by `run_id`, expect more than one record per step, and make sure a retry can't repeat the side effect: check for the existing record before sending or charging again.
 
 ## Platform notes
 
-**Visual workflow tools (n8n, Make, Zapier, and similar).** The run envelope is one variable-assignment node at the top of the workflow, sourced from the platform's execution id. Each decision point becomes two HTTP request nodes around the side-effect node, with the request body built from workflow expressions. Set those HTTP nodes to continue on error so an ingest outage can't halt the run, and pin the envelope into workflow-level storage so parallel branches can read it.
+**Visual workflow tools (n8n, Make, Zapier, and similar).** The run envelope is one variable-assignment node at the top of the workflow, sourced from the platform's execution id. Each decision point becomes two HTTP request nodes around the side-effect node, with the request body built from workflow expressions. Set those HTTP nodes to continue on error with a short timeout, so an ingest outage can't halt or stall the run. Have parallel branches read the envelope by referencing its node directly. Don't copy it into workflow-level storage: that belongs to the workflow, not the execution, so two overlapping runs would overwrite each other's `run_id`.
 
-**Code-based agent loops.** Wrap your tool dispatcher: log before invoking the tool, log the outcome after reading back real state. One wrapper covers every tool at once — see [`adapters/log.js`](./adapters/log.js).
+**Code-based agent loops.** Wrap your tool dispatcher: `run.step()` before invoking the tool, `run.outcome()` after reading back real state. One wrapper covers every tool at once — see [`adapters/log.js`](./adapters/log.js).
