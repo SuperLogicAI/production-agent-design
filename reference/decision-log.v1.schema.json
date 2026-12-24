@@ -16,7 +16,7 @@
     "step": {
       "type": "integer",
       "minimum": 0,
-      "description": "Monotonic step index within the run. Gaps are allowed; reordering is not."
+      "description": "Step index within the run. A decision record and its later outcome record share the same step. Gaps are allowed; reordering is not."
     },
     "ts": { "type": "string", "format": "date-time" },
 

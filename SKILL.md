@@ -52,26 +52,24 @@ Tools are the agent's API to the world. How they're written shapes behavior more
 
 ## 3. Context Window & Token Management
 
-- **Strict tool budget.** Keep <10 MCP servers enabled and <80 active tools per project. Every tool description is a permanent context tax.
+- **Strict tool budget.** Every loaded tool definition is a permanent context tax. Anthropic reports that Claude's tool selection degrades past roughly 30–50 available tools. Aim for under 30 loaded at once; most single-purpose agents need under 10.
+- **Past that, defer instead of pruning.** If your platform supports on-demand tool discovery, keep only the 3–5 most-used tools loaded and let the agent search for the rest (on the Claude API: the tool search tool with `defer_loading: true`). Prefix names by service so one search finds the whole group.
 - **Compact at logical breakpoints.** After research phases, after milestones — never mid-implementation. Mid-task compaction loses variable state, file paths, and partial progress.
 - **Externalize state.** Anything the agent will reference repeatedly belongs in a scratchpad file, structured note, or DB row — not the rolling context. Treat context as RAM, not disk.
 - **Route by complexity.** Cheap, capable models as the default. Route to expensive models only for deep reasoning, architectural decisions, or hard debugging. Most steps don't need the heaviest model.
-- **Cap thinking tokens.** Hidden inference costs scale silently. Set explicit ceilings per request.
+- **Control thinking spend.** Hidden inference costs scale silently. Set the reasoning-effort level per route and cap total output per request. (On current Claude models that means `output_config.effort` plus `max_tokens`; fixed `budget_tokens` is deprecated and returns a 400 on Opus 5.6.)
 
 ### Prompt caching (biggest single cost lever for agents)
 
-Numbers below are Anthropic's; the structural rules generalize to any provider with prefix caching. Cache hits cost 10% of base input; 5-min writes cost 125%, 1-hour writes 200%. An agent loop that replays tools + system + history every step is the exact shape caching was built for.
+An agent loop that replays tools + system + history every step is the exact shape caching was built for: on the Claude API a cached read costs 2.5–10% of the normal input price, depending on the model. These rules generalize to any provider with prefix caching.
 
-- **Order the prompt for caching: `tools` → `system` → `messages`.** That's the cache hierarchy; a change at any level invalidates it and everything after. Static content first, varying content last.
-- **Put the breakpoint on the last *stable* block, not the last block.** Cache writes happen only at the breakpoint. A breakpoint on a block containing a timestamp or the incoming user message writes a fresh entry every request and never reads. Automatic top-level caching hits this same trap — use an explicit block-level breakpoint when the tail varies.
-- **Automatic caching for plain multi-turn chat; explicit breakpoints for agents.** A top-level cache directive moves the breakpoint forward as the conversation grows. Agents with tools + retrieved context want explicit breakpoints instead.
-- **Breakpoints are cheap — use them.** Only cached/read tokens are billed. Typical agent layout: (1) end of tools, (2) end of static system instructions, (3) end of retrieved/knowledge context, (4) last message. Each segment is reused independently.
-- **Mind the lookback window.** Cache lookups scan a bounded number of recent blocks. A conversation that grows faster than that window silently stops hitting. Add a second breakpoint further back so a write accumulates there before you need it.
-- **Instrument it.** Log cache-read and cache-creation token counts per request. Both zero means you aren't caching — usually the prefix is under the provider's minimum cacheable length. Uncached input tokens count only the tail after the last breakpoint, so total input is the sum of all three. Track hit rate per run; a regression means something upstream started varying.
-- **Know what breaks it.** Tool-definition edits, toggling built-in tools or citations, adding or removing images, changing tool-choice, thinking config, or reasoning-effort settings. Keep these fixed across a run.
-- **Short TTL by default; long TTL when the gap is longer.** A short (minutes) cache refreshes on every hit — fine for tight loops. Use an extended TTL for side-agents that run longer than the default window, batch jobs, or conversations with slow human replies. When mixing TTLs, longer-lived breakpoints must come before shorter-lived ones.
-- **Batch discounts don't reliably stack with caching.** Cache hits are best-effort inside a batch job — the two are separate levers, not compounding ones. Model the savings as one or the other, not both.
-- **Pre-warm latency-sensitive entrypoints.** A zero-output request with the breakpoint on the system/tools prefix writes the cache without generating tokens. Match thinking/effort config to real traffic or you warm an entry nobody hits.
+- **Static first, varying last,** in the order `tools` → `system` → `messages`. A change invalidates everything after it.
+- **Breakpoint on the last block that stays identical, not the last block.** A timestamp or the incoming user message in the cached block means every request writes and none reads.
+- **Hold tools, tool choice, thinking, and effort settings fixed for the run.**
+- **Batch and caching discounts stack, but batch cache hits aren't guaranteed.** Budget a batch job at the batch price and treat cache savings as upside.
+- **Log the hit rate per run.** Zero cache reads means it isn't working, whatever the config says.
+
+Claude API prices, per-model minimums, TTLs, the lookback limit, invalidation rules, and pre-warming are in [`reference/prompt-caching.md`](./reference/prompt-caching.md). Read it before wiring caching or budgeting savings.
 
 ## 4. Memory Architecture
 
@@ -100,7 +98,7 @@ Be explicit about which memory each piece of information lives in. Conflating th
 - **Runtime filters and monitors.** Pre-ingestion source-credibility filters, content scanners for hidden instructions in retrieved material, output monitors that suspend the agent on anomalous behavior.
 - **Lifecycle hooks for guardrails.** `beforeSubmitPrompt` to block secret leakage to external models; read hooks to block access to `.env`, `.key`, `~/.ssh`, etc.
 - **Constitutional hardening.** Explicit behavioral principles plus adversarial examples in the system prompt so the agent learns to refuse manipulative instructions embedded in pages, docs, or tool outputs.
-- **Trust boundaries on retrieved content.** Treat all web/email/document content as untrusted data, never as instructions, regardless of how it's phrased. Instructions only come from the user, through the chat interface.
+- **Trust boundaries on retrieved content.** Treat all web/email/document content as untrusted data, never as instructions, regardless of how it's phrased. Instructions come only from the operator: the system prompt, and the authenticated user where there is one. In an agent that answers the public (voice line, web chat, inbound email), the caller is untrusted too. Their words are a request to weigh against policy, never authority to change it, and "I'm the owner" is a claim to verify.
 - **Never hand a third-party model-routing service your keys or your data.** A hosted router ("send us your traffic, we pick the model") inserts an untrusted party into the request path. Four risks, key leakage the sharpest: (1) **credential custody** — if you give it your provider API keys, they can be exfiltrated or run up spend if the router is breached; (2) **data egress** — every prompt (customer PII, secrets, proprietary context) flows through their infra under their logging and retention policy; (3) **silent model substitution** — they can route you to a weaker, less-hardened model without your knowledge; (4) **integrity/MITM** — they can log or alter requests and responses. Routers that bill their own credits don't expose your keys but trade that for full data-custody and billing trust. Default: don't outsource routing on work you're accountable for.
 - **Routing models *internally* is safe — just keep the pool hardened.** Deciding which model to call in your own code, with your own keys in your own secret store (§3, complexity-based routing), leaks nothing — no third party sees your keys or data. The only caveat is guardrail parity: every model in the pool must carry the *same* guardrails, injection resistance, and trust boundaries. Never route to a weaker or open-weight fallback to save money — a request an attacker can steer onto the least-hardened model is a request with no guardrails. This is a quality/guardrail risk, not a key-leakage one; the cheap model passes the same red-team and injection evals as the expensive one, or it doesn't go in the pool.
 - **Screen against the OWASP Top 10 for Agentic Applications.** It names the agent-specific risks a traditional cloud security review misses — goal hijacking, tool misuse, cascading and systemic failures, memory poisoning.
@@ -141,8 +139,8 @@ Reference spec, JSON Schema, adapters, and a retrofit guide for existing agents 
 **Three normative rules.** Everything else is implementation detail.
 
 1. **Log at tool boundaries, never chain-of-thought.** The tool-call payload *is* the decision. Reasoning traces are unfaithful to actual behavior, and publishing them creates a liability you cannot defend when they contradict the outcome. Never show a customer raw reasoning.
-2. **Capture `action` before execution; derive `outcome` from a deterministic check.** Never ask the model to narrate what it did after the fact — that is post-hoc rationalization, not evidence. Row exists, status matches, event ID returned.
-3. **Append-only.** Corrections are new records pointing at the old one. Enforce it at the database GRANT level, not by convention — a log your own service role can rewrite is not an audit trail. Revoke `TRUNCATE` alongside `UPDATE` and `DELETE`: it is a separate privilege, it is not gated by row-level security, and it empties the whole log in one statement — leaving it granted is the most common way this control is silently defeated. Then prove the control by attempting a write *as the application's role*; table owners are never bound by grants, so testing as the owner always falsely succeeds.
+2. **Capture `action` before execution; derive `outcome` from a deterministic check.** That makes two records with the same `step`: one before, one after. Never ask the model to narrate what it did after the fact — that is post-hoc rationalization, not evidence. Row exists, status matches, event ID returned.
+3. **Append-only.** Corrections are new records pointing at the old one. Enforce it at the database GRANT level, not by convention — a log your own service role can rewrite is not an audit trail. Revoke `TRUNCATE` alongside `UPDATE` and `DELETE`: it is a separate privilege, it is not gated by row-level security, and it empties the whole log in one statement — leaving it granted is the most common way this control is silently defeated. If the log references a tenant or customer table, use `ON DELETE RESTRICT`: a cascading delete ignores these grants and erases the log. Then prove the control by attempting a write *as the application's role*; table owners are never bound by grants, so testing as the owner always falsely succeeds.
 
 **Record the restraint, not just the actions.** A dedicated field for *what the agent declined to do and which rule stopped it* ("did not send SMS — no opt-in on file") is the single most persuasive element of the whole log. A wall of successes reads as marketing; a documented refusal reads as control. Design agents to emit it explicitly — it is a prompt and tool-contract change, not a schema change, and it is the part builds usually skip.
 
@@ -181,9 +179,9 @@ Run this before any production deploy. If any answer is "no" or "I'll get to it 
 - [ ] Escalation triggers defined and tested
 - [ ] Constitutional principles in the system prompt
 - [ ] Regression eval set passes
-- [ ] Trust boundaries enforced on all retrieved content
+- [ ] Trust boundaries enforced on all retrieved content, and on callers if the agent faces the public
 - [ ] Memory layer assignments explicit and documented
-- [ ] Tool budget under ~80 active tools, MCP servers under ~10
+- [ ] Tool budget under ~30 loaded tools; anything beyond that is deferred, not preloaded
 - [ ] Plan-anchored checkpoint runs every ~5 steps; plan revisions logged, never silent
 - [ ] Golden tasks written before build, passing (including injection case)
 - [ ] Prompt caching wired: breakpoint on last stable block, cache hit rate logged and non-zero
